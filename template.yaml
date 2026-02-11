@@ -1,0 +1,166 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  Product Comparison API - FastAPI + Hexagonal Architecture
+  Deployed as AWS Lambda with API Gateway
+
+Globals:
+  Function:
+    Timeout: 30
+    MemorySize: 512
+    Runtime: python3.11
+    Environment:
+      Variables:
+        APP_ENV: production
+        DEBUG: "false"
+
+Parameters:
+  Stage:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  DBHost:
+    Type: String
+    Description: MySQL Host (RDS endpoint)
+  DBPort:
+    Type: String
+    Default: "3306"
+  DBName:
+    Type: String
+    Default: product_comparison_db
+  DBUser:
+    Type: String
+    Default: admin
+  DBPassword:
+    Type: String
+    NoEcho: true
+
+Resources:
+  # ===== Lambda Function =====
+  ProductComparisonFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "product-comparison-api-${Stage}"
+      Handler: app.lambda_handler.handler
+      CodeUri: .
+      Description: Product Comparison API - FastAPI on Lambda
+      Architectures:
+        - x86_64
+      Environment:
+        Variables:
+          DB_HOST: !Ref DBHost
+          DB_PORT: !Ref DBPort
+          DB_NAME: !Ref DBName
+          DB_USER: !Ref DBUser
+          DB_PASSWORD: !Ref DBPassword
+          APP_ENV: !Ref Stage
+      Events:
+        # Catch-all para API Gateway
+        ApiCatchAll:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /{proxy+}
+            Method: ANY
+        ApiRoot:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /
+            Method: ANY
+      Policies:
+        - VPCAccessPolicy: {}
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogGroup
+                - logs:CreateLogStream
+                - logs:PutLogEvents
+              Resource: "*"
+      VpcConfig:
+        SecurityGroupIds:
+          - !Ref LambdaSecurityGroup
+        SubnetIds:
+          - !Ref PrivateSubnet1
+          - !Ref PrivateSubnet2
+
+  # ===== API Gateway =====
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Stage
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+        AllowMethods:
+          - GET
+          - POST
+          - PUT
+          - DELETE
+          - OPTIONS
+
+  # ===== VPC Resources (simplificado) =====
+  VPC:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.0.0.0/16
+      EnableDnsSupport: true
+      EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "product-comparison-vpc-${Stage}"
+
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: 10.0.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+  LambdaSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Security group for Lambda function
+      VpcId: !Ref VPC
+      SecurityGroupEgress:
+        - IpProtocol: tcp
+          FromPort: 3306
+          ToPort: 3306
+          CidrIp: 10.0.0.0/16
+
+  # ===== RDS MySQL (opcional, comentar si se usa RDS existente) =====
+  # DBInstance:
+  #   Type: AWS::RDS::DBInstance
+  #   Properties:
+  #     DBInstanceIdentifier: !Sub "product-comparison-db-${Stage}"
+  #     Engine: mysql
+  #     EngineVersion: "8.0"
+  #     DBInstanceClass: db.t3.micro
+  #     AllocatedStorage: 20
+  #     MasterUsername: !Ref DBUser
+  #     MasterUserPassword: !Ref DBPassword
+  #     DBName: !Ref DBName
+  #     VPCSecurityGroups:
+  #       - !Ref DBSecurityGroup
+  #     DBSubnetGroupName: !Ref DBSubnetGroup
+
+Outputs:
+  ApiUrl:
+    Description: URL de la API
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}"
+  FunctionArn:
+    Description: ARN de la función Lambda
+    Value: !GetAtt ProductComparisonFunction.Arn
+  SwaggerUrl:
+    Description: URL de Swagger UI
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${Stage}/docs"
